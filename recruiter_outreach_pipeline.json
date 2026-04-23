@@ -1,0 +1,330 @@
+{
+  "name": "Recruiter Outreach & Auto-Reply Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 9 * * 1-5" }]
+        }
+      },
+      "id": "node-trigger",
+      "name": "Daily Trigger (9AM Weekdays)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, name, email, company, outreach_status, outreach_count FROM leads WHERE outreach_status = 'pending' AND outreach_count < 1 AND email IS NOT NULL LIMIT 10;",
+        "options": {}
+      },
+      "id": "node-fetch-leads",
+      "name": "Fetch Pending Leads (max 10/day)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [420, 300],
+      "credentials": { "postgres": { "id": "postgres-cred", "name": "PostgreSQL" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [{ "value1": "={{ $json.length }}", "operation": "larger", "value2": 0 }]
+        }
+      },
+      "id": "node-check-leads",
+      "name": "Has Leads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "node-split",
+      "name": "Process One by One",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [860, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 300, messages: [{ role: 'user', content: 'Write a short, personalized cold outreach email to a recruiter named ' + $json.name + ' at ' + $json.company + '. I am Prathamesh Kakade, a Python Backend & GenAI Engineer from Pune. I build RAG pipelines, LLM microservices, and agentic AI workflows. Express genuine interest in opportunities. Keep it under 100 words, professional but warm. Return only the email body, no subject line.' }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-generate-email",
+      "name": "Generate Personalized Email (Claude)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1080, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst emailBody = response.content[0].text;\nconst lead = $input.first().json;\nreturn [{ json: { ...lead, generatedEmail: emailBody } }];"
+      },
+      "id": "node-extract-email",
+      "name": "Extract Generated Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1300, 200]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "Python & GenAI Engineer — Open to Opportunities",
+        "emailType": "text",
+        "message": "={{ $json.generatedEmail }}\n\nBest regards,\nPrathamesh Kakade\nkakade.prathamesh0502@gmail.com\n+91 8983244769\nLinkedIn: https://linkedin.com/in/prathameshkakade9\nGitHub: https://github.com/Prathamesh0079",
+        "options": {}
+      },
+      "id": "node-send-email",
+      "name": "Send Outreach Email (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1520, 200],
+      "credentials": { "gmailOAuth2": { "id": "gmail-cred", "name": "Gmail OAuth2" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leads SET outreach_status = 'sent', outreach_count = outreach_count + 1, last_outreach_at = NOW() WHERE id = {{ $json.id }};",
+        "options": {}
+      },
+      "id": "node-update-sent",
+      "name": "Mark as Sent in PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [1740, 200],
+      "credentials": { "postgres": { "id": "postgres-cred", "name": "PostgreSQL" } }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "recruiter-reply-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "Webhook — Inbound Reply Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract email body from Microsoft Graph API webhook payload\nconst payload = $input.first().json;\nconst emailBody = payload.body?.content || payload.message || payload.value?.[0]?.body?.content || '';\nconst senderEmail = payload.from?.emailAddress?.address || payload.sender || '';\nconst senderName = payload.from?.emailAddress?.name || '';\nreturn [{ json: { emailBody, senderEmail, senderName, rawPayload: payload } }];"
+      },
+      "id": "node-parse-reply",
+      "name": "Parse Inbound Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 600]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "=",
+              "value": "={{ JSON.stringify({ model: 'claude-sonnet-4-20250514', max_tokens: 100, messages: [{ role: 'user', content: 'Classify this recruiter email reply into exactly one of these categories: INTERESTED, NOT_INTERESTED, FOLLOW_UP_NEEDED, OUT_OF_OFFICE, UNSUBSCRIBE. Reply with ONLY the category label and nothing else.\\n\\nEmail:\\n' + $json.emailBody }] }) }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-classify",
+      "name": "Classify Intent (LLM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [640, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst classification = response.content[0].text.trim().toUpperCase();\nconst validCategories = ['INTERESTED', 'NOT_INTERESTED', 'FOLLOW_UP_NEEDED', 'OUT_OF_OFFICE', 'UNSUBSCRIBE'];\nconst intent = validCategories.includes(classification) ? classification : 'FOLLOW_UP_NEEDED';\nreturn [{ json: { ...$input.first().json, intent } }];"
+      },
+      "id": "node-extract-intent",
+      "name": "Extract Intent Label",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [860, 600]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "rules": [
+            { "value2": "INTERESTED", "output": 0 },
+            { "value2": "FOLLOW_UP_NEEDED", "output": 1 },
+            { "value2": "NOT_INTERESTED", "output": 2 },
+            { "value2": "UNSUBSCRIBE", "output": 3 }
+          ]
+        },
+        "fallbackOutput": 1
+      },
+      "id": "node-route",
+      "name": "Route by Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1080, 600]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leads SET outreach_status = 'interested', reply_intent = 'INTERESTED', replied_at = NOW() WHERE email = '{{ $json.senderEmail }}'; INSERT INTO follow_ups (lead_email, action, scheduled_at) VALUES ('{{ $json.senderEmail }}', 'schedule_call', NOW() + INTERVAL '1 day') ON CONFLICT DO NOTHING;",
+        "options": {}
+      },
+      "id": "node-mark-interested",
+      "name": "Mark INTERESTED + Queue Follow-up",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [1300, 480],
+      "credentials": { "postgres": { "id": "postgres-cred", "name": "PostgreSQL" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leads SET outreach_status = 'follow_up', reply_intent = 'FOLLOW_UP_NEEDED', replied_at = NOW() WHERE email = '{{ $json.senderEmail }}';",
+        "options": {}
+      },
+      "id": "node-mark-followup",
+      "name": "Mark FOLLOW_UP in PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [1300, 600],
+      "credentials": { "postgres": { "id": "postgres-cred", "name": "PostgreSQL" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leads SET outreach_status = 'not_interested', reply_intent = 'NOT_INTERESTED', replied_at = NOW() WHERE email = '{{ $json.senderEmail }}';",
+        "options": {}
+      },
+      "id": "node-mark-not-interested",
+      "name": "Mark NOT_INTERESTED in PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [1300, 720],
+      "credentials": { "postgres": { "id": "postgres-cred", "name": "PostgreSQL" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leads SET outreach_status = 'unsubscribed', reply_intent = 'UNSUBSCRIBE', replied_at = NOW() WHERE email = '{{ $json.senderEmail }}';",
+        "options": {}
+      },
+      "id": "node-unsubscribe",
+      "name": "Mark UNSUBSCRIBED in PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.3,
+      "position": [1300, 840],
+      "credentials": { "postgres": { "id": "postgres-cred", "name": "PostgreSQL" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ok\", \"intent\": \"{{ $json.intent }}\" }"
+      },
+      "id": "node-webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1520, 600]
+    }
+  ],
+  "connections": {
+    "Daily Trigger (9AM Weekdays)": {
+      "main": [[{ "node": "Fetch Pending Leads (max 10/day)", "type": "main", "index": 0 }]]
+    },
+    "Fetch Pending Leads (max 10/day)": {
+      "main": [[{ "node": "Has Leads?", "type": "main", "index": 0 }]]
+    },
+    "Has Leads?": {
+      "main": [
+        [{ "node": "Process One by One", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Process One by One": {
+      "main": [[{ "node": "Generate Personalized Email (Claude)", "type": "main", "index": 0 }]]
+    },
+    "Generate Personalized Email (Claude)": {
+      "main": [[{ "node": "Extract Generated Email", "type": "main", "index": 0 }]]
+    },
+    "Extract Generated Email": {
+      "main": [[{ "node": "Send Outreach Email (Gmail)", "type": "main", "index": 0 }]]
+    },
+    "Send Outreach Email (Gmail)": {
+      "main": [[{ "node": "Mark as Sent in PostgreSQL", "type": "main", "index": 0 }]]
+    },
+    "Webhook — Inbound Reply Trigger": {
+      "main": [[{ "node": "Parse Inbound Reply", "type": "main", "index": 0 }]]
+    },
+    "Parse Inbound Reply": {
+      "main": [[{ "node": "Classify Intent (LLM)", "type": "main", "index": 0 }]]
+    },
+    "Classify Intent (LLM)": {
+      "main": [[{ "node": "Extract Intent Label", "type": "main", "index": 0 }]]
+    },
+    "Extract Intent Label": {
+      "main": [[{ "node": "Route by Intent", "type": "main", "index": 0 }]]
+    },
+    "Route by Intent": {
+      "main": [
+        [{ "node": "Mark INTERESTED + Queue Follow-up", "type": "main", "index": 0 }],
+        [{ "node": "Mark FOLLOW_UP in PostgreSQL", "type": "main", "index": 0 }],
+        [{ "node": "Mark NOT_INTERESTED in PostgreSQL", "type": "main", "index": 0 }],
+        [{ "node": "Mark UNSUBSCRIBED in PostgreSQL", "type": "main", "index": 0 }]
+      ]
+    },
+    "Mark INTERESTED + Queue Follow-up": {
+      "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]]
+    },
+    "Mark FOLLOW_UP in PostgreSQL": {
+      "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]]
+    },
+    "Mark NOT_INTERESTED in PostgreSQL": {
+      "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]]
+    },
+    "Mark UNSUBSCRIBED in PostgreSQL": {
+      "main": [[{ "node": "Webhook Response", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": ["recruitment", "automation", "genai", "llm", "outreach"],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
